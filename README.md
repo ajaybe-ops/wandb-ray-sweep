@@ -33,10 +33,11 @@ than floating loose.
 
 Reproducibility is structural, not hopeful. The per-trial seed is a stable
 hash of the config, never of trial order; the dataset seed is fixed and stored
-in every checkpoint; BLAS/OpenMP threads are pinned before Torch imports, so
-worker and driver see identical kernels. At the end the winner is rerun through
-the same `train_once` function on a worker with the trial's CPU reservation, and
-the sweep fails if `best_val_loss` differs beyond `--repro-tol`.
+in every checkpoint; BLAS/OpenMP threads are pinned before the training module
+imports Torch. At the end the winner is rerun through the same `train_once`
+function on a Ray worker with the trial's CPU reservation, so the replay uses
+the same thread configuration, and the sweep fails if `best_val_loss` differs
+beyond `--repro-tol`.
 
 Offline is a first-class mode: no API key is required, every trial still
 writes a real `.wandb` transaction file, and `wandb sync` uploads later.
@@ -222,11 +223,12 @@ error rather than a silent no-op.
   train/val samples and the noise. It is stored in every checkpoint and every
   W&B run config.
 - `src/utils.py` pins `OMP_NUM_THREADS` / `MKL_NUM_THREADS` (and friends,
-  default `1`, override with `WANDB_RAY_NUM_THREADS`) **before torch is
-  imported**, in the driver and in every Ray worker via `runtime_env`. This
-  matters: Ray otherwise sets `OMP_NUM_THREADS` to the trial's CPU reservation,
-  and MKL's float32 reduction order changes with it, so a driver replay drifted
-  by ~5e-5 after 10 epochs.
+  default `1`, override with `WANDB_RAY_NUM_THREADS`) before `torch` is
+  imported, and Ray `runtime_env` requests the same values for workers. Ray may
+  still size a worker's OpenMP pool from its CPU reservation, so the replay is
+  executed *on a worker with the same reservation* (next bullet) rather than in
+  the driver; that is what makes the comparison bit-for-bit. Without it, the
+  driver replay drifted by ~5e-5 after 10 epochs.
 - Training is CPU-only with `torch.use_deterministic_algorithms(True)`.
 - After the sweep, the winner is rerun with its exact seed and `epochs_run`
   through the same `train_once` function used by the trial, on a Ray worker with
