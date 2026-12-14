@@ -303,16 +303,17 @@ cloud GPU provisioning is required.
 
 The commands in this README were run on the repo (Python 3.10.11, Windows 10,
 Ray 2.44.1, W&B 0.18.7, Torch 2.5.1+cpu). The generated experiment
-`sweep-20261214T053719Z-d64e` is the reference run:
+`sweep-20261214T054931Z-bb1f` is the reference run:
 
 | Check | Observed |
 | --- | --- |
 | `make sweep` | exit 0, 20 trials, 10 completed, 10 ASHA-stopped, 0 failed, 170 s |
 | Winner | `lr=0.0075940345`, `wd=0.0076151389`, `val_loss=0.2422813475` (epoch 7) |
+| Git provenance | SHA `4977c49` (clean tree) recorded in `summary.json.git` and every W&B run config |
 | Repro assertion | expected `0.24228134751319885`, actual `0.24228134751319885`, delta `0.0`, **PASS**, executor `ray-worker` |
 | `python src/sweep.py --replay .../search_trace.json` | 20/20 configs, max delta `0.0` |
 | W&B evidence | 20 trial runs + summary run with non-empty `.wandb`; stopped trial contains `asha_stop` and `stopped_at_epoch`; summary run contains `best-model-<id>`, `sweep-ledger-<id>` and `repro_passed` |
-| `make report` | exit 0; `results/sweep-20261214T053719Z-d64e/report.md` |
+| `make report` | exit 0; `results/sweep-20261214T054931Z-bb1f/report.md` |
 | `make test` | 21 passed (19 unit + failure/ASHA callback + 2-trial smoke) |
 | `make lint` / mypy | ruff clean, black clean, `Success: no issues found in 5 source files` |
 
@@ -331,7 +332,7 @@ failures.
 | Ray Tune + ASHA / HyperBand | `build_scheduler`, `tune.run` | reference run: 10/20 trials stopped early at epochs 2/4/8 |
 | W&B system of record, per-epoch metrics | `WandbRunLogger` | `.wandb` files, `trials.json` histories, `report.md` |
 | Bayesian search (`method: bayes`) | `build_searcher` (`OptunaSearch` + TPE) | searcher test, `summary.json.method`, `search_trace.json` |
-| Best checkpoint artifact | `_log_summary_run` (winner recorded by `mark_best`) | `best-model-sweep-20261214T053719Z-d64e`, `checkpoints/55a76522.pt` |
+| Best checkpoint artifact | `_log_summary_run` (winner recorded by `mark_best`) | `best-model-sweep-20261214T054931Z-bb1f`, `checkpoints/5ab508e7.pt` |
 | Fixed seeds + git SHA | `derive_trial_seed`, `git_provenance` | every W&B config, `summary.json.git` |
 | Failure / OOM marked failed | `on_trial_error`, `classify_failure` | `tests/test_wandb_callback.py` (`exit_code=1`, `failure_reason=oom`) |
 | ASHA stop logged as W&B event | `on_trial_complete` | `asha_stop`/`stopped_at_epoch` in stopped trial `.wandb`; report section |
