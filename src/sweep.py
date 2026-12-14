@@ -24,12 +24,6 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-import wandb
-from ray import tune
-from ray.tune.logger import LoggerCallback
-from ray.tune.schedulers import ASHAScheduler
-from ray.tune.search.optuna import OptunaSearch
-
 try:  # imported as ``src.sweep``
     from . import train as train_module
     from .utils import (
@@ -50,6 +44,7 @@ try:  # imported as ``src.sweep``
         read_json,
         read_json_if_exists,
         resolve_wandb_mode,
+        thread_env_vars,
         utc_now,
     )
 except ImportError:  # imported as ``sweep`` (``python src/sweep.py``)
@@ -72,8 +67,15 @@ except ImportError:  # imported as ``sweep`` (``python src/sweep.py``)
         read_json,
         read_json_if_exists,
         resolve_wandb_mode,
+        thread_env_vars,
         utc_now,
     )
+
+import wandb
+from ray import tune
+from ray.tune.logger import LoggerCallback
+from ray.tune.schedulers import ASHAScheduler
+from ray.tune.search.optuna import OptunaSearch
 
 
 # ---------------------------------------------------------------------------
@@ -564,6 +566,13 @@ class WandbRunLogger(LoggerCallback):
         else:
             summary["asha_stopped"] = False
         run.summary.update(summary)
+        try:
+            # Close each run as soon as its trial is terminal.  W&B only keeps
+            # one active run per process, so leaving it open would make the
+            # next trial's wandb.init() finish it implicitly.
+            run.finish(exit_code=0)
+        finally:
+            self._finished.add(str(trial.trial_id))
         self._persist()
 
     def on_trial_error(
@@ -599,6 +608,25 @@ class WandbRunLogger(LoggerCallback):
         self._persist()
 
     # -- driver-side finalization ----------------------------------------
+    def _tag_best_run_online(self, record: Mapping[str, Any]) -> None:
+        """Tag the winner in the W&B UI. Offline runs cannot be mutated."""
+        run_id = record.get("wandb_run_id")
+        project = self.experiment.project
+        if not run_id or not project:
+            return
+        entity = self.experiment.entity
+        path = f"{entity}/{project}/{run_id}" if entity else f"{project}/{run_id}"
+        try:
+            api_run = wandb.Api().run(path)
+            tags = list(getattr(api_run, "tags", []) or [])
+            if "best-trial" not in tags:
+                tags.append("best-trial")
+            api_run.tags = tags
+            api_run.update()
+            LOGGER.info("tagged best run %s as best-trial", path)
+        except Exception as exc:  # pragma: no cover - requires online W&B
+            LOGGER.warning("could not tag best run %s: %s", path, exc)
+
     def mark_best(
         self,
         trial_id: str,
@@ -606,56 +634,28 @@ class WandbRunLogger(LoggerCallback):
         checkpoint_path: Path | None,
         artifact_name: str | None,
     ) -> None:
+        """Mark the winner in the ledger and online; record its artifact.
+
+        The artifact itself is logged by the sweep-summary run
+        (:func:`_log_summary_run`), because every trial run is finished as soon
+        as its trial completes.  Offline W&B runs are immutable, so the winner
+        is recorded in ``trials.json`` and in the summary run; online it is
+        also tagged in the W&B UI.
+        """
         record = self._records.get(trial_id)
-        run = self._runs.get(trial_id)
-        if record is None or run is None:
+        if record is None:
             return
         self._best_trial_id = trial_id
-        tags = list(getattr(run, "tags", []) or [])
-        if "best-trial" not in tags:
-            tags.append("best-trial")
-        try:
-            run.tags = tags
-        except Exception:  # pragma: no cover - older W&B servers
-            LOGGER.debug("could not update tags on %s", trial_id)
-        run.summary.update(
-            {
-                "best_trial": True,
-                "best_val_loss": record["best_val_loss"],
-                "best_epoch": record["best_epoch"],
-            }
-        )
         record["best_trial"] = True
         if (
             checkpoint_path is not None
             and Path(checkpoint_path).exists()
             and artifact_name
         ):
-            artifact = wandb.Artifact(
-                name=artifact_name,
-                type="model",
-                description=(
-                    f"Best model from Ray Tune sweep {self.experiment_id} "
-                    f"(trial {trial_id})"
-                ),
-                metadata={
-                    "experiment_id": self.experiment_id,
-                    "trial_id": trial_id,
-                    "learning_rate": record["learning_rate"],
-                    "weight_decay": record["weight_decay"],
-                    "best_val_loss": record["best_val_loss"],
-                    "best_epoch": record["best_epoch"],
-                    "seed": record["seed"],
-                    "git_sha": self.provenance.get("git_sha"),
-                },
-            )
-            artifact.add_file(str(checkpoint_path), name="checkpoint.pt")
-            run.log_artifact(artifact)
             record["checkpoint_path"] = str(checkpoint_path)
             record["artifact_name"] = artifact_name
-            LOGGER.info(
-                "logged W&B artifact %s from %s", artifact_name, checkpoint_path
-            )
+        if self.mode == "online":
+            self._tag_best_run_online(record)
         self._persist()
 
     def finalize(self) -> list[dict[str, Any]]:
@@ -685,6 +685,9 @@ def _log_summary_run(
     environment: Mapping[str, Any],
     summary: dict[str, Any],
     records: Sequence[dict[str, Any]],
+    winner: Mapping[str, Any],
+    checkpoint_path: Path | None,
+    artifact_name: str | None,
 ) -> None:
     run_dir = ensure_dir(experiment_dir / "wandb" / "summary")
     run = wandb.init(
@@ -722,6 +725,8 @@ def _log_summary_run(
                 "best_weight_decay": summary["best_weight_decay"],
                 "best_val_loss": summary["best_val_loss"],
                 "best_epoch": summary["best_epoch"],
+                "best_run_id": summary.get("best_wandb_run_id"),
+                "best_run_url": summary.get("best_wandb_run_url"),
                 "repro_passed": summary["repro"]["passed"],
                 "repro_delta": summary["repro"]["delta"],
             }
@@ -761,6 +766,35 @@ def _log_summary_run(
         if trace.exists():
             artifact.add_file(str(trace), name="search_trace.json")
         run.log_artifact(artifact)
+
+        if (
+            checkpoint_path is not None
+            and Path(checkpoint_path).exists()
+            and artifact_name
+        ):
+            model_artifact = wandb.Artifact(
+                name=artifact_name,
+                type="model",
+                description=(
+                    f"Best model from Ray Tune sweep {experiment_id} "
+                    f"(trial {winner.get('trial_id')})"
+                ),
+                metadata={
+                    "experiment_id": experiment_id,
+                    "trial_id": winner.get("trial_id"),
+                    "learning_rate": winner.get("learning_rate"),
+                    "weight_decay": winner.get("weight_decay"),
+                    "best_val_loss": winner.get("best_val_loss"),
+                    "best_epoch": winner.get("best_epoch"),
+                    "seed": winner.get("seed"),
+                    "git_sha": provenance.get("git_sha"),
+                },
+            )
+            model_artifact.add_file(str(checkpoint_path), name="checkpoint.pt")
+            run.log_artifact(model_artifact)
+            LOGGER.info(
+                "logged W&B artifact %s from %s", artifact_name, checkpoint_path
+            )
     finally:
         run.finish(exit_code=0)
 
@@ -843,6 +877,7 @@ def _write_trace(
         "epochs": experiment.epochs,
         "dataset": experiment.dataset,
         "model": experiment.model,
+        "resources_per_trial": experiment.resources_per_trial,
         "trials": [
             {
                 "trial_id": r.get("trial_id"),
@@ -895,6 +930,33 @@ def _register_online_sweep(
         return None, None
 
 
+def _run_train_once(
+    cfg: train_module.TrainConfig,
+    *,
+    num_cpus: float | None,
+) -> train_module.TrainResult:
+    """Run :func:`train_once` in a Ray worker, matching the trial environment.
+
+    Bit-for-bit replay needs the same BLAS/OpenMP thread count as the original
+    trial.  Ray derives that count from the trial's CPU reservation, so the
+    faithful way to replay is to ask Ray for the same reservation instead of
+    running in the driver (whose thread count differs).  ``num_cpus=None`` runs
+    locally and is only used when Ray is not part of the picture.
+    """
+    if num_cpus is None:
+        return train_module.train_once(cfg)
+    import ray
+
+    if not ray.is_initialized():  # pragma: no cover - replay CLI
+        ray.init(
+            include_dashboard=False,
+            logging_level="ERROR",
+            runtime_env={"env_vars": thread_env_vars()},
+        )
+    remote = ray.remote(num_cpus=max(float(num_cpus), 0.001))(train_module.train_once)
+    return ray.get(remote.remote(cfg))
+
+
 def _reproduce_best(
     *,
     winner: Mapping[str, Any],
@@ -913,7 +975,7 @@ def _reproduce_best(
         model=train_module.ModelConfig(**experiment.model),
         trial_id="repro",
     )
-    result = train_module.train_once(cfg)
+    result = _run_train_once(cfg, num_cpus=experiment.resources_per_trial.get("cpu", 1))
     expected = float(winner["best_val_loss"])
     actual = float(result.best_val_loss)
     delta = abs(expected - actual)
@@ -927,6 +989,7 @@ def _reproduce_best(
         "epochs": epochs,
         "seed": int(winner["seed"]),
         "data_seed": experiment.data_seed,
+        "executor": "ray-worker",
     }
 
 
@@ -986,7 +1049,14 @@ def run_sweep(args: argparse.Namespace) -> int:
     # Ray ------------------------------------------------------------------
     import ray
 
-    ray_kwargs: dict[str, Any] = {"include_dashboard": False, "logging_level": "ERROR"}
+    ray_kwargs: dict[str, Any] = {
+        "include_dashboard": False,
+        "logging_level": "ERROR",
+        # Pin BLAS/OpenMP threads in every worker *before* it imports torch.
+        # Ray would otherwise set OMP_NUM_THREADS to the trial's CPU count,
+        # which changes float32 reduction order and breaks replay equality.
+        "runtime_env": {"env_vars": thread_env_vars()},
+    }
     if args.num_cpus is not None:
         ray_kwargs["num_cpus"] = int(args.num_cpus)
     if not ray.is_initialized():
@@ -1074,14 +1144,19 @@ def run_sweep(args: argparse.Namespace) -> int:
         )
         return 1
 
-    artifact_name = f"best-model-{experiment_id}"
-    checkpoint_path = checkpoint_dir / f"{winner['trial_id']}.pt"
-    if experiment.save_checkpoints == "best":
-        callback.mark_best(
-            str(winner["trial_id"]),
-            checkpoint_path=checkpoint_path,
-            artifact_name=artifact_name,
-        )
+    artifact_name = (
+        f"best-model-{experiment_id}" if experiment.save_checkpoints == "best" else None
+    )
+    checkpoint_path = (
+        checkpoint_dir / f"{winner['trial_id']}.pt"
+        if experiment.save_checkpoints == "best"
+        else None
+    )
+    callback.mark_best(
+        str(winner["trial_id"]),
+        checkpoint_path=checkpoint_path,
+        artifact_name=artifact_name,
+    )
 
     repro = _reproduce_best(
         winner=winner,
@@ -1172,6 +1247,9 @@ def run_sweep(args: argparse.Namespace) -> int:
             environment=environment,
             summary=summary,
             records=records,
+            winner=winner,
+            checkpoint_path=checkpoint_path,
+            artifact_name=artifact_name,
         )
     except Exception:  # pragma: no cover - W&B online failure should be visible
         LOGGER.exception("failed to write the W&B summary run")
@@ -1229,6 +1307,8 @@ def replay_trace(
     dataset = train_module.DatasetConfig(**trace["dataset"])
     model = train_module.ModelConfig(**trace["model"])
     data_seed = int(trace["data_seed"])
+    resources = trace.get("resources_per_trial") or {}
+    replay_cpus = resources.get("cpu", 1) if isinstance(resources, Mapping) else 1
     configure_wandb_env(mode, Path(trace_path).resolve().parent / "wandb" / "replay")
     run = wandb.init(
         project=project,
@@ -1258,7 +1338,7 @@ def replay_trace(
                 model=model,
                 trial_id=str(row.get("trial_id", "replay")),
             )
-            result = train_module.train_once(cfg)
+            result = _run_train_once(cfg, num_cpus=replay_cpus)
             expected = float(row["best_val_loss"])
             delta = abs(result.best_val_loss - expected)
             passed = delta <= tolerance

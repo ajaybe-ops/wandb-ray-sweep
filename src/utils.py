@@ -23,9 +23,54 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-import numpy as np
-import torch
-import yaml
+# ---------------------------------------------------------------------------
+# Thread pinning -- MUST run before torch is imported
+# ---------------------------------------------------------------------------
+# Ray sets ``OMP_NUM_THREADS`` in every trial worker to the trial's CPU
+# reservation.  MKL/oneDNN pick their reduction order from that value at import
+# time, so a 2-thread worker and a 1-thread driver produce different float32
+# results (training amplified it to ~5e-5 over 10 epochs).  Pinning the math
+# libraries here, before ``import torch``, keeps every process consistent.
+# Override with ``WANDB_RAY_NUM_THREADS`` if you know you want more threads.
+DEFAULT_NUM_THREADS = 1
+THREAD_ENV_VAR = "WANDB_RAY_NUM_THREADS"
+THREAD_ENV_VARS = (
+    "OMP_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "OPENBLAS_NUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
+    "VECLIB_MAXIMUM_THREADS",
+)
+
+
+def requested_num_threads() -> int:
+    """Read and validate ``WANDB_RAY_NUM_THREADS``."""
+    raw = os.environ.get(THREAD_ENV_VAR, "").strip()
+    if not raw:
+        return DEFAULT_NUM_THREADS
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise RuntimeError(f"{THREAD_ENV_VAR} must be an integer, got {raw!r}") from exc
+    if value < 1:
+        raise RuntimeError(f"{THREAD_ENV_VAR} must be >= 1, got {value}")
+    return value
+
+
+def thread_env_vars() -> dict[str, str]:
+    """Env vars to inject into Ray workers via ``runtime_env``."""
+    return {name: str(NUM_THREADS) for name in THREAD_ENV_VARS}
+
+
+NUM_THREADS = requested_num_threads()
+
+# Unconditional (not ``setdefault``): Ray may already have set OMP_NUM_THREADS
+# to the trial's CPU reservation, and that is exactly what we must override.
+os.environ.update(thread_env_vars())
+
+import numpy as np  # noqa: E402  (import after thread pinning on purpose)
+import torch  # noqa: E402
+import yaml  # noqa: E402
 
 LOGGER = logging.getLogger("wandb_ray_sweep")
 
@@ -137,6 +182,9 @@ def env_info() -> dict[str, Any]:
         "pid": os.getpid(),
         "cuda_available": torch.cuda.is_available(),
         "torch_num_threads": torch.get_num_threads(),
+        "threads_pinned": NUM_THREADS,
+        "omp_num_threads": os.environ.get("OMP_NUM_THREADS"),
+        "mkl_num_threads": os.environ.get("MKL_NUM_THREADS"),
         "utc": utc_now(),
     }
 
@@ -161,20 +209,21 @@ def dependency_versions() -> dict[str, str]:
 def seed_everything(seed: int, *, strict: bool = True) -> None:
     """Seed Python/NumPy/Torch and force deterministic CPU kernels.
 
-    The synthetic task uses only dense CPU ops, so single-threaded execution
-    plus deterministic algorithms gives bit-for-bit identical metrics for a
-    given (config, seed). That is what makes the repro assertion meaningful.
+    The synthetic task uses only dense CPU ops, so a pinned thread count plus
+    deterministic algorithms gives bit-for-bit identical metrics for a given
+    (config, seed) -- in the Ray worker *and* in the driver replay.  The thread
+    count is pinned at import time by this module; the assignments below are
+    defensive (they matter if ``torch`` was imported before this module).
     """
     seed = int(seed)
+    os.environ.update(thread_env_vars())
     os.environ.setdefault("PYTHONHASHSEED", "0")
-    os.environ.setdefault("OMP_NUM_THREADS", "1")
-    os.environ.setdefault("MKL_NUM_THREADS", "1")
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
-    torch.set_num_threads(1)
+    torch.set_num_threads(NUM_THREADS)
     with contextlib.suppress(RuntimeError):
         # Ray workers may have already started inter-op work; thread count is
         # then fixed for the process and that is fine for our CPU-only model.

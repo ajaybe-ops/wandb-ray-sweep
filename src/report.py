@@ -373,15 +373,17 @@ def build_markdown(
                 ["Data seed", f"`{repro.get('data_seed')}`"],
                 ["Expected best val_loss", _fmt(repro.get("expected"), 12)],
                 ["Actual best val_loss", _fmt(repro.get("actual"), 12)],
-                ["|delta|", _fmt(repro.get("delta"), 6)],
+                ["Absolute delta", _fmt(repro.get("delta"), 6)],
                 ["Tolerance", _fmt(repro.get("tolerance"), 6)],
+                ["Executor", f"`{repro.get('executor', 'local')}`"],
                 ["Result", "**PASS**" if repro.get("passed") else "**FAIL**"],
             ],
         )
     )
     lines.append(
-        "The winner is rerun through the same pure `train_once` path with the same "
-        "config-derived seed and data seed. A mismatch fails the sweep."
+        "The winner is rerun through the same pure `train_once` path, with the same "
+        "config-derived seed and data seed, on a Ray worker with the trial's CPU "
+        "reservation so BLAS threads match. A mismatch fails the sweep."
     )
     lines.append("")
 

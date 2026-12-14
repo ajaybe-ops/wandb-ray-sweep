@@ -81,6 +81,8 @@ experiment:
     brackets: 1
 
   # --- checkpoints / artifacts --------------------------------------------
-  # "best": only the winning trial's checkpoint is uploaded by the driver.
-  # "none": no checkpoint artifact.
+  # Every trial writes its own crash-safe checkpoint under
+  # results/<experiment>/checkpoints/. "best" additionally uploads only the
+  # winner's checkpoint as the `best-model-<experiment>` W&B artifact.
+  # "none" skips the artifact upload.
   save_checkpoints: best

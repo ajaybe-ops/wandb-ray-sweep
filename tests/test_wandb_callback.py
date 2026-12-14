@@ -150,12 +150,45 @@ def test_callback_records_early_stop_failure_and_artifact(tmp_path: Path) -> Non
     stopped_blob = _wandb_blob(tmp_path / "unit-exp" / "wandb" / "t-stop")
     assert b"asha_stop" in stopped_blob
     assert b"stopped_at_epoch" in stopped_blob
-    assert b"best-model-unit-exp" in stopped_blob
 
     failed_blob = _wandb_blob(tmp_path / "unit-exp" / "wandb" / "t-oom")
     assert b"failure_reason" in failed_blob
     assert b"oom" in failed_blob
     assert b"trial_failed" in failed_blob
+
+    # -- summary run owns the best-model artifact -----------------------
+    summary_payload = {
+        "method": "bayes",
+        "num_trials": 2,
+        "num_completed": 0,
+        "num_early_stopped": 1,
+        "num_failed": 1,
+        "best_trial_id": "t-stop",
+        "best_learning_rate": 0.01,
+        "best_weight_decay": 0.001,
+        "best_val_loss": 0.5,
+        "best_epoch": 2,
+        "best_wandb_run_id": records["t-stop"]["wandb_run_id"],
+        "best_wandb_run_url": records["t-stop"]["wandb_run_url"],
+        "repro": {"passed": True, "delta": 0.0},
+    }
+    sweep._log_summary_run(
+        experiment=EXPERIMENT,
+        experiment_id="unit-exp",
+        experiment_dir=tmp_path / "unit-exp",
+        mode="offline",
+        provenance={"git_sha": "deadbeef", "git_branch": "test", "git_dirty": False},
+        environment={"python": "3.10"},
+        summary=summary_payload,
+        records=list(records.values()),
+        winner=records["t-stop"],
+        checkpoint_path=checkpoint,
+        artifact_name="best-model-unit-exp",
+    )
+    summary_blob = _wandb_blob(tmp_path / "unit-exp" / "wandb" / "summary")
+    assert b"best-model-unit-exp" in summary_blob
+    assert b"sweep-ledger-unit-exp" in summary_blob
+    assert b"repro_passed" in summary_blob
 
     # -- ledger on disk -------------------------------------------------
     ledger = json.loads(

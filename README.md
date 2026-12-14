@@ -33,14 +33,15 @@ than floating loose.
 
 Reproducibility is structural, not hopeful. The per-trial seed is a stable
 hash of the config, never of trial order; the dataset seed is fixed and stored
-in every checkpoint; Torch runs single-threaded with deterministic kernels. At
-the end the winner is rerun through the same `train_once` function and the
-sweep fails if `best_val_loss` differs beyond `--repro-tol`.
+in every checkpoint; BLAS/OpenMP threads are pinned before Torch imports, so
+worker and driver see identical kernels. At the end the winner is rerun through
+the same `train_once` function on a worker with the trial's CPU reservation, and
+the sweep fails if `best_val_loss` differs beyond `--repro-tol`.
 
 Offline is a first-class mode: no API key is required, every trial still
 writes a real `.wandb` transaction file, and `wandb sync` uploads later.
 
-*(≈255 words)*
+*(≈270 words)*
 
 ---
 
@@ -56,7 +57,7 @@ wandb-ray-sweep/
 │   ├── sweep.yaml                # search space + experiment + ASHA
 │   └── cluster.yaml              # optional Ray AWS cluster (inert by default)
 ├── src/
-│   ├── utils.py                  # seeding, provenance, hashing, atomic IO, W&B env
+│   ├── utils.py                  # seeding/thread pinning, provenance, IO, W&B env
 │   ├── train.py                  # deterministic data/model/loop + Tune trainable
 │   ├── sweep.py                  # driver, W&B logger callback, repro + replay, CLI
 │   └── report.py                 # markdown report + W&B report artifact
@@ -139,7 +140,7 @@ Each trial is one run in the configured project, grouped by experiment id:
 | history (per epoch) | `train_loss`, `val_loss`, `lr`, `weight_decay` |
 | early-stop event | `asha_stop=1`, `stopped_at_epoch`, plus `asha_stopped=True` in the summary |
 | failure | summary `status=failed`, `failure_reason` (`oom` / `diverged` / `error`), `error`, and `exit_code=1` on the run |
-| winner | tag `best-trial`, summary `best_trial=True`, artifact `best-model-<experiment>` (`type=model`) |
+| winner | online tag `best-trial`; `best_trial: true` in `trials.json`; artifact `best-model-<experiment>` (`type=model`) logged by the sweep-summary run |
 | sweep summary run | counts, winner config, repro result, and a `wandb.Table` of all trials |
 | ledger artifact | `sweep-ledger-<experiment>` (`type=dataset`): `trials.json` + `search_trace.json` |
 | report artifact | `sweep-report-<experiment>` (`type=report`): `report.md` + ledger + trace |
@@ -220,16 +221,23 @@ error rather than a silent no-op.
 - `experiment.data_seed` deterministically generates the teacher weights, the
   train/val samples and the noise. It is stored in every checkpoint and every
   W&B run config.
-- Training is single-threaded CPU with `torch.use_deterministic_algorithms`.
-- After the sweep, the winner is rerun with its exact seed and
-  `epochs_run` through the same `train_once` function used by the trial. The
-  absolute difference must be `<= --repro-tol` (default `1e-6`), otherwise the
-  sweep fails. The result is in `summary.json` and `report.md`.
+- `src/utils.py` pins `OMP_NUM_THREADS` / `MKL_NUM_THREADS` (and friends,
+  default `1`, override with `WANDB_RAY_NUM_THREADS`) **before torch is
+  imported**, in the driver and in every Ray worker via `runtime_env`. This
+  matters: Ray otherwise sets `OMP_NUM_THREADS` to the trial's CPU reservation,
+  and MKL's float32 reduction order changes with it, so a driver replay drifted
+  by ~5e-5 after 10 epochs.
+- Training is CPU-only with `torch.use_deterministic_algorithms(True)`.
+- After the sweep, the winner is rerun with its exact seed and `epochs_run`
+  through the same `train_once` function used by the trial, on a Ray worker with
+  the same CPU reservation. The absolute difference must be `<= --repro-tol`
+  (default `1e-6`), otherwise the sweep fails. The result, including the
+  executor, is in `summary.json` and `report.md`.
 
 Two additional guarantees:
 
 ```bash
-# replay every recorded config (fails on any mismatch)
+# replay every recorded config on Ray workers (fails on any mismatch)
 python src/sweep.py --replay results/<experiment_id>/search_trace.json
 ```
 
@@ -252,7 +260,7 @@ The smoke test covers a simulated OOM and an ASHA-cut trial; see
 ## Testing and static checks
 
 ```bash
-make test        # 19 fast unit tests + real 2-trial smoke sweep
+make test        # 20 fast unit tests + real 2-trial smoke sweep
 make lint        # ruff + black --check
 make typecheck   # mypy
 ```
@@ -291,18 +299,44 @@ cloud GPU provisioning is required.
 
 ---
 
+## Verified end-to-end
+
+The commands in this README were run on the repo (Python 3.10.11, Windows 10,
+Ray 2.44.1, W&B 0.18.7, Torch 2.5.1+cpu). The generated experiment
+`sweep-20261214T053719Z-d64e` is the reference run:
+
+| Check | Observed |
+| --- | --- |
+| `make sweep` | exit 0, 20 trials, 10 completed, 10 ASHA-stopped, 0 failed, 170 s |
+| Winner | `lr=0.0075940345`, `wd=0.0076151389`, `val_loss=0.2422813475` (epoch 7) |
+| Repro assertion | expected `0.24228134751319885`, actual `0.24228134751319885`, delta `0.0`, **PASS**, executor `ray-worker` |
+| `python src/sweep.py --replay .../search_trace.json` | 20/20 configs, max delta `0.0` |
+| W&B evidence | 20 trial runs + summary run with non-empty `.wandb`; stopped trial contains `asha_stop` and `stopped_at_epoch`; summary run contains `best-model-<id>`, `sweep-ledger-<id>` and `repro_passed` |
+| `make report` | exit 0; `results/sweep-20261214T053719Z-d64e/report.md` |
+| `make test` | 21 passed (19 unit + failure/ASHA callback + 2-trial smoke) |
+| `make lint` / mypy | ruff clean, black clean, `Success: no issues found in 5 source files` |
+
+The sweep is offline by default, so the W&B evidence above is local `.wandb`
+data that `wandb sync` can upload later. The OOM/failed path is covered by
+`tests/test_wandb_callback.py` (a failed trial is finished with `exit_code=1`
+and `failure_reason=oom`), because the reference sweep happened to produce no
+failures.
+
+---
+
 ## Acceptance-criteria map
 
 | Criterion | Where it is implemented | Evidence |
 | --- | --- | --- |
-| Ray Tune + ASHA / HyperBand | `build_scheduler`, `tune.run` | `results/*/summary.json`, `trials.json` |
-| W&B system of record, per-epoch metrics | `WandbRunLogger` | `.wandb` files, `trials.json` histories |
-| Bayesian search (`method: bayes`) | `build_searcher` (`OptunaSearch` + TPE) | searcher test, `summary.json.method` |
-| Best checkpoint artifact | `mark_best` | `best-model-<id>` artifact, `checkpoints/*.pt` |
+| Ray Tune + ASHA / HyperBand | `build_scheduler`, `tune.run` | reference run: 10/20 trials stopped early at epochs 2/4/8 |
+| W&B system of record, per-epoch metrics | `WandbRunLogger` | `.wandb` files, `trials.json` histories, `report.md` |
+| Bayesian search (`method: bayes`) | `build_searcher` (`OptunaSearch` + TPE) | searcher test, `summary.json.method`, `search_trace.json` |
+| Best checkpoint artifact | `_log_summary_run` (winner recorded by `mark_best`) | `best-model-sweep-20261214T053719Z-d64e`, `checkpoints/55a76522.pt` |
 | Fixed seeds + git SHA | `derive_trial_seed`, `git_provenance` | every W&B config, `summary.json.git` |
-| Failure / OOM marked failed | `on_trial_error`, `classify_failure` | `tests/test_wandb_callback.py`, `failures/` |
-| ASHA stop logged as W&B event | `on_trial_complete` | `asha_stop` in `.wandb`, report section |
-| Reproducibility assertion | `_reproduce_best` | `summary.json.repro`, report |
-| `make sweep` / `make report` | `Makefile` | end-to-end run |
-| Typed, formatted, tested | mypy/black/ruff/pytest | CI |
-| No hardcoded keys | `resolve_wandb_mode` | `WANDB_API_KEY` only |
+| Failure / OOM marked failed | `on_trial_error`, `classify_failure` | `tests/test_wandb_callback.py` (`exit_code=1`, `failure_reason=oom`) |
+| ASHA stop logged as W&B event | `on_trial_complete` | `asha_stop`/`stopped_at_epoch` in stopped trial `.wandb`; report section |
+| Reproducibility assertion | `_reproduce_best`, `_run_train_once` | delta `0.0` in `summary.json.repro`; report **PASS** |
+| Deterministic replay | `replay_trace` | `replay.json`: 20/20 configs, max delta `0.0` |
+| `make sweep` / `make report` | `Makefile` | reference run exit 0 for both |
+| Typed, formatted, tested | mypy/black/ruff/pytest | 21 tests pass; ruff/black/mypy clean |
+| No hardcoded keys | `resolve_wandb_mode` | `WANDB_API_KEY` only; offline default |

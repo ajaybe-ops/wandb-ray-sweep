@@ -20,10 +20,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-import numpy as np
-import torch
-from torch import nn
-
+# Imported before numpy/torch on purpose: ``utils`` pins BLAS/OpenMP threads
+# before torch is imported (see the comment there).
 try:  # imported as ``src.train`` (tests / ``python -m src.sweep``)
     from .utils import (
         atomic_write_json,
@@ -38,6 +36,10 @@ except ImportError:  # imported as ``train`` (``python src/sweep.py``)
         ensure_dir,
         seed_everything,
     )
+
+import numpy as np
+import torch
+from torch import nn
 
 
 # ---------------------------------------------------------------------------
