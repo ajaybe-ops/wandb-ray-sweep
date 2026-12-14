@@ -6,6 +6,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -35,6 +38,9 @@ jobs:
       - name: Install pinned dependencies
         run: |
           python -m pip install --upgrade pip
+          # CPU-only wheel: matches the verified environment and avoids pulling
+          # multi-GB CUDA libraries onto a CPU runner.
+          python -m pip install torch==2.5.1 --index-url https://download.pytorch.org/whl/cpu
           python -m pip install -r requirements.txt
           python -m pip check
 

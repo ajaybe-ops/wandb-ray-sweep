@@ -1,5 +1,11 @@
 # W&B × Ray Tune sweep
 
+[![ci](https://github.com/ajaybe-ops/wandb-ray-sweep/actions/workflows/ci.yml/badge.svg)](https://github.com/ajaybe-ops/wandb-ray-sweep/actions/workflows/ci.yml)
+[![Python 3.10](https://img.shields.io/badge/python-3.10-blue.svg)](https://www.python.org/downloads/release/python-31011/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![Ray Tune](https://img.shields.io/badge/Ray_Tune-2.44.1-028CF0.svg)](https://docs.ray.io/en/latest/tune/index.html)
+[![Weights & Biases](https://img.shields.io/badge/Weights_%26_Biases-0.18.7-FFBE00.svg)](https://wandb.ai/)
+
 A reproducible hyperparameter sweep over `learning_rate` and `weight_decay`:
 **Ray Tune** executes trials, **Optuna TPE** proposes them (`method: bayes`),
 **ASHA** stops weak trials early, and **Weights & Biases** is the system of
@@ -8,6 +14,10 @@ the final report.
 
 The task is a deterministic CPU-only teacher–student regression, so the whole
 thing runs on a laptop and in CI without a dataset download or a GPU.
+
+> **Reference run:** 20 trials · 10 ASHA-stopped · best `val_loss=0.24228`
+> (`lr=7.59e-3`, `wd=7.62e-3`) · repro delta **0.0** · replay 20/20,
+> max delta **0.0**.
 
 ---
 
@@ -51,6 +61,7 @@ writes a real `.wandb` transaction file, and `wandb sync` uploads later.
 ```
 wandb-ray-sweep/
 ├── README.md
+├── LICENSE                       # MIT
 ├── requirements.txt              # pinned, tested versions
 ├── pyproject.toml                # black / ruff / mypy / pytest config
 ├── Makefile                      # make install|sweep|report|test|lint|typecheck
