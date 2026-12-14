@@ -1,0 +1,69 @@
+# =============================================================================
+# Tool configuration. No build system is needed: the package is plain source
+# under src/ and is imported via the repository root.
+# =============================================================================
+
+[tool.black]
+line-length = 88
+target-version = ["py310"]
+extend-exclude = '''(\.venv|results|\.wandb)'''
+
+[tool.ruff]
+line-length = 88
+target-version = "py310"
+extend-exclude = [".venv", "results"]
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+# pyflakes, pycodestyle, isort, bugbear, comprehensions, simplify, type checks
+select = ["E", "F", "W", "I", "B", "C4", "SIM", "TID", "UP", "RUF"]
+ignore = [
+  "E501",   # line length is enforced by black
+  "B008",   # function calls in argument defaults (dataclasses / typer style)
+  "RUF001", # ambiguous unicode in docstrings (we use × deliberately)
+  "RUF002",
+  "RUF003",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["B011"]
+"src/sweep.py" = ["B009"]  # getattr on Trial attributes is deliberate
+
+[tool.mypy]
+python_version = "3.10"
+files = ["src"]
+warn_unused_configs = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+no_implicit_optional = true
+check_untyped_defs = true
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+ignore_missing_imports = true
+exclude = '''(\.venv|results)'''
+
+[[tool.mypy.overrides]]
+# Ray and W&B ship partial type information; keep their internals out of the
+# strict surface while still type-checking every function we write.
+module = [
+  "ray.*",
+  "wandb.*",
+  "optuna.*",
+  "torch.*",
+  "numpy.*",
+  "pandas.*",
+  "yaml.*",
+]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"
+filterwarnings = [
+  "ignore::DeprecationWarning",
+]
+markers = [
+  "slow: end-to-end Ray Tune smoke test (spawns a local Ray cluster)",
+]

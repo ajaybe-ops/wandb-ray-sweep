@@ -1,0 +1,46 @@
+# ---------------------------------------------------------------------------
+# Pinned direct dependencies (Python 3.10).
+#
+# `pip install -r requirements.txt` is enough to reproduce the experiment.
+# Every version below was installed and exercised together; `pip check` is
+# clean. For a bit-for-bit environment lock (including anything not pinned
+# here), run `python -m pip freeze > requirements.lock.txt` on the machine
+# that produced the results.
+#
+# Why these exact pins:
+#   * ray 2.44.1 is the newest release whose Windows wheels pass the local
+#     security policy for this machine.
+#   * wandb 0.18.7 is used with WANDB__DISABLE_SERVICE for offline runs; see
+#     README "W&B integration path".
+#   * pyarrow/grpcio/protobuf/xxhash are pinned because Ray links against
+#     them natively; floating versions are the usual source of Windows ABI
+#     breakage.
+# ---------------------------------------------------------------------------
+
+# --- experiment execution -------------------------------------------------
+ray[tune,air]==2.44.1
+torch==2.5.1
+numpy==1.26.4
+pandas==2.2.3
+PyYAML==6.0.2
+
+# --- experiment tracking ---------------------------------------------------
+wandb==0.18.7
+
+# --- Bayesian search (Ray's OptunaSearch uses Optuna's TPE sampler) --------
+optuna==4.1.0
+
+# --- native/runtime transitive pins (Windows compatibility) ----------------
+pyarrow==14.0.2
+grpcio==1.68.1
+protobuf==4.25.5
+proto-plus==1.25.0
+google-api-core==2.19.2
+xxhash==3.5.0
+
+# --- tests / static analysis ----------------------------------------------
+pytest==8.3.4
+black==24.10.0
+ruff==0.8.4
+mypy==1.14.0
+types-PyYAML==6.0.12.20240917

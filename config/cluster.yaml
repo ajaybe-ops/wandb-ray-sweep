@@ -1,0 +1,60 @@
+# =============================================================================
+# Ray cluster definition.
+#
+#   Local laptop:   nothing to do. `python src/sweep.py` starts a local Ray.
+#   Existing cluster:  python src/sweep.py --address auto
+#   Provision a AWS cluster:  ray up config/cluster.yaml
+#                             python src/sweep.py --address auto
+#   KubeRay: apply your RayCluster CR, expose the head service, then run
+#            `ray job submit --address http://<head>:8265 -- python src/sweep.py --address auto`
+#
+# This file is inert unless you explicitly run `ray up`; no credentials are
+# stored here. Fill in your AMI / instance types for the region you use.
+# =============================================================================
+
+cluster_name: wandb-ray-sweep
+
+provider:
+  type: aws
+  region: us-east-1
+  availability_zone: us-east-1a
+  cache_stopped_nodes: false
+
+auth:
+  ssh_user: ubuntu
+
+# The sweep is CPU-friendly. Swap to g5.xlarge and set
+# resources_per_trial.gpu: 1 in config/sweep.yaml if you want GPU trials.
+available_node_types:
+  head:
+    node_config:
+      InstanceType: m5.large
+      ImageId: ami-0c7217cdde317cfec # Ubuntu 22.04 LTS (us-east-1)
+    resources: {}
+    min_workers: 0
+    max_workers: 0
+  worker:
+    node_config:
+      InstanceType: m5.xlarge
+      ImageId: ami-0c7217cdde317cfec # Ubuntu 22.04 LTS (us-east-1)
+    resources: {}
+    min_workers: 2
+    max_workers: 8
+
+head_node_type: head
+
+# Run `ray up` from the repository root so "." is the repository.
+file_mounts:
+  "/home/ubuntu/wandb-ray-sweep": "."
+
+setup_commands:
+  - pip install --upgrade pip
+  - cd /home/ubuntu/wandb-ray-sweep && pip install -r requirements.txt
+
+head_start_ray_commands:
+  - ray stop
+  - ulimit -n 65536; ray start --head --port=6379 --dashboard-host=0.0.0.0
+
+worker_start_ray_commands:
+  - ray stop
+  - ulimit -n 65536; ray start --address=$RAY_HEAD_IP:6379

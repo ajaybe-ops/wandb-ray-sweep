@@ -1,0 +1,86 @@
+# =============================================================================
+# Single source of truth for both the search space and the experiment.
+#
+# The `sweep:` block is a W&B sweep specification (same schema as
+# `wandb sweep`). `method: bayes` is mapped to Optuna's TPE sampler through
+# Ray Tune's OptunaSearch; see README "Design note" for why.
+#
+# Add a new hyperparameter by adding a key under `sweep.parameters` and
+# consuming it in src/train.py. Nothing else needs to change.
+# =============================================================================
+
+sweep:
+  method: bayes
+  metric:
+    name: val_loss
+    goal: minimize
+
+  # We also record W&B's Hyperband early-termination spec so the registered
+  # sweep (see `python src/sweep.py --no-register-sweep` to disable) documents
+  # the intended policy. Actual early stopping is enforced by Ray's
+  # ASHAScheduler below, configured by `experiment.asha`.
+  early_terminate:
+    type: hyperband
+    min_iter: 2
+    max_iter: 10
+
+  parameters:
+    learning_rate:
+      distribution: log_uniform_values
+      min: 1.0e-5
+      max: 1.0e-2
+    weight_decay:
+      distribution: log_uniform_values
+      min: 1.0e-6
+      max: 1.0e-2
+
+experiment:
+  # Human-readable prefix; the final experiment id is
+  #   <name>-<UTC timestamp>-<4 hex chars>
+  name: sweep
+  num_samples: 20
+  epochs: 10
+  # Base seed for the search and the per-config seed derivation.
+  seed: 1234
+  # Fixed dataset seed (teacher weights + samples + noise), independent of the
+  # per-trial model seed.  Logged in every run and in the checkpoint metadata.
+  data_seed: 4321
+
+  # W&B destination. `entity` may be null to use the API key's default entity.
+  project: wandb-ray-sweep
+  entity: null
+
+  # --- self-contained task -------------------------------------------------
+  # Deterministic teacher-student synthetic regression. No dataset download,
+  # CPU-only, <30 min for the full default sweep on a laptop.
+  dataset:
+    # The only dataset is the deterministic teacher-student synthetic task.
+    n_train: 8192
+    n_val: 2048
+    n_features: 48
+    teacher_hidden: 64
+    noise: 0.35
+  model:
+    hidden: 256
+    depth: 2          # number of hidden layers
+    batch_size: 128
+  optimizer:
+    name: adamw
+
+  # --- Ray resources -------------------------------------------------------
+  resources_per_trial:
+    cpu: 2
+    gpu: 0
+  max_concurrent_trials: 4
+
+  # --- ASHA ----------------------------------------------------------------
+  asha:
+    grace_period: 2
+    reduction_factor: 2
+    # max_t is set to `epochs` at runtime.
+    brackets: 1
+
+  # --- checkpoints / artifacts --------------------------------------------
+  # "best": only the winning trial's checkpoint is uploaded by the driver.
+  # "none": no checkpoint artifact.
+  save_checkpoints: best
