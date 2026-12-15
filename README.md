@@ -62,6 +62,7 @@ writes a real `.wandb` transaction file, and `wandb sync` uploads later.
 wandb-ray-sweep/
 ├── README.md
 ├── LICENSE                       # MIT
+├── CONTRIBUTING.md               # setup, checks, how to extend the space
 ├── requirements.txt              # pinned, tested versions
 ├── pyproject.toml                # black / ruff / mypy / pytest config
 ├── Makefile                      # make install|sweep|report|test|lint|typecheck
